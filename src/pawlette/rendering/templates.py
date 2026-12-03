@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import colorsys
 import logging
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,6 +45,24 @@ def _apply_alpha(hex_color: str, percent: float) -> str:
     return hex_color.rstrip()[:7] + f"{alpha:02x}"
 
 
+def _to_rgba(hex_color: str, percent: float | None = None) -> str:
+    """Render a colour as ``rgba(r, g, b, a)``.
+
+    Compositors and lock screens (hyprland, hyprlock) accept ``rgba()`` but
+    reject 8-digit hex, so templates that need transparency use this instead
+    of ``alpha``. Without *percent* the existing alpha is kept.
+    """
+    base = hex_color[:7]
+    r, g, b = _hex_to_rgb(base)
+    if percent is not None:
+        alpha = max(0.0, min(1.0, percent / 100))
+    elif len(hex_color) >= 9:
+        alpha = int(hex_color[7:9], 16) / 255
+    else:
+        alpha = 1.0
+    return f"rgba({r}, {g}, {b}, {alpha:g})"
+
+
 def _lighten(hex_color: str, amount: float) -> str:
     # strip alpha before operating, re-append after
     base = hex_color[:7]
@@ -70,16 +90,19 @@ def _apply_single_filter(value: str, filter_name: str, filter_arg: str | None) -
 
     match filter_name:
         case "alpha":
-            return _apply_alpha(value, arg or 100)
+            # `alpha 0` means fully transparent; `arg or 100` would give 100%.
+            return _apply_alpha(value, arg if arg is not None else 100)
         case "lighten":
-            return _lighten(value, arg or 10)
+            return _lighten(value, arg if arg is not None else 10)
         case "darken":
-            return _darken(value, arg or 10)
+            return _darken(value, arg if arg is not None else 10)
         case "strip":
             return value.lstrip("#")
         case "rgb":
             r, g, b = _hex_to_rgb(value)
             return f"{r},{g},{b}"
+        case "rgba":
+            return _to_rgba(value, arg)
         case "uppercase":
             return value.upper()
         case _:
@@ -143,6 +166,34 @@ def _render_template(template: str, palette_dict: dict[str, str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _atomic_write(path: Path, content: str) -> None:
+    """Write *content* to *path* through a sibling temp file + rename.
+
+    A half-written config must never be visible to a running application, and
+    rename is atomic within a filesystem. ``mkstemp`` creates the temp file as
+    0600, so the permissions of an existing target are restored explicitly;
+    without that every render would silently tighten the mode.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o644
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def apply_templates(
     palette: "Palette",
     config_root: str | Path | None = None,
@@ -185,8 +236,7 @@ def apply_templates(
 
         if not dry_run:
             try:
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                target_path.write_text(rendered, encoding="utf-8")
+                _atomic_write(target_path, rendered)
                 log.info("Rendered %s → %s", template_path.name, target_path)
             except OSError as exc:
                 log.error("Cannot write %s: %s", target_path, exc)

@@ -161,6 +161,7 @@ rgb-color = {{color_primary | rgb}}
 | `darken N` | `{{color_text \| darken 15}}` | Затемнён на 15% |
 | `strip` | `{{color_primary \| strip}}` | `cba6f7` (без #) |
 | `rgb` | `{{color_primary \| rgb}}` | `203,166,247` |
+| `rgba` | `{{color_primary \| rgba 75}}` | `rgba(203, 166, 247, 0.75)` (Hyprland и hyprlock не принимают 8-значный hex) |
 | `uppercase` | `{{color_primary \| uppercase}}` | `#CBA6F7` |
 
 ### Цепочки фильтров

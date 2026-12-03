@@ -95,3 +95,73 @@ def test_apply_templates_writes_file(tmp_path: Path):
     target = tpl_dir / "config.ini"
     assert target.exists()
     assert "#1e1e2e" in target.read_text()
+
+
+def test_apply_templates_is_atomic(tmp_path: Path):
+    """A failed render must leave the previous file untouched, not truncated."""
+    tpl_dir = tmp_path / "kitty"
+    tpl_dir.mkdir()
+    target = tpl_dir / "kitty.conf"
+    target.write_text("previous settings\n")
+    (tpl_dir / "kitty.conf.pawlette").write_text("background {{color_bg}}\n")
+
+    palette = MagicMock()
+    palette.to_dict.return_value = FAKE_PALETTE_DICT
+
+    apply_templates(palette, config_root=tmp_path)
+
+    assert target.read_text() == f"background {FAKE_PALETTE_DICT['color_bg']}\n"
+    # No temp files left behind.
+    assert [p.name for p in tpl_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_apply_templates_keeps_mode_of_existing_file(tmp_path: Path):
+    tpl_dir = tmp_path / "qt6ct"
+    tpl_dir.mkdir()
+    target = tpl_dir / "qt6ct.conf"
+    target.write_text("old\n")
+    target.chmod(0o600)
+    (tpl_dir / "qt6ct.conf.pawlette").write_text("new {{color_bg}}\n")
+
+    palette = MagicMock()
+    palette.to_dict.return_value = FAKE_PALETTE_DICT
+
+    apply_templates(palette, config_root=tmp_path)
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_alpha_zero_is_fully_transparent():
+    """`alpha 0` must not fall back to 100% (a falsy-zero bug)."""
+    tpl = "c = {{color_primary | alpha 0}}"
+    assert _render_template(tpl, FAKE_PALETTE_DICT) == "c = #cba6f700"
+
+
+def test_lighten_zero_is_noop():
+    tpl = "c = {{color_primary | lighten 0}}"
+    assert _render_template(tpl, FAKE_PALETTE_DICT) == "c = #cba6f7"
+
+
+def test_rgba_filter():
+    """Compositors reject 8-digit hex; rgba() is what hyprland/hyprlock want."""
+    tpl = "c = {{color_primary | rgba 75}}"
+    assert _render_template(tpl, FAKE_PALETTE_DICT) == "c = rgba(203, 166, 247, 0.75)"
+
+
+def test_rgba_filter_zero_and_full():
+    assert (
+        _render_template("{{color_bg | rgba 0}}", FAKE_PALETTE_DICT)
+        == "rgba(30, 30, 46, 0)"
+    )
+    assert (
+        _render_template("{{color_bg | rgba 100}}", FAKE_PALETTE_DICT)
+        == "rgba(30, 30, 46, 1)"
+    )
+
+
+def test_rgba_filter_keeps_existing_alpha():
+    tpl = "c = {{color_primary | alpha 50 | rgba}}"
+    # 50% -> 0x80 -> 128/255; the chain keeps the byte-accurate value.
+    assert (
+        _render_template(tpl, FAKE_PALETTE_DICT)
+        == "c = rgba(203, 166, 247, 0.501961)"
+    )

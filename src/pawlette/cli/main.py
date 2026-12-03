@@ -155,6 +155,21 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if args.print_palette or args.dry_run:
         _print_palette(palette, mode=mode, backend=backend)
 
+    if args.dry_run:
+        # A dry run must not touch the active palette: otherwise a later
+        # `pawlette render` silently applies a theme nobody chose.
+        if not args.skip_templates:
+            written = apply_templates(
+                palette,
+                config_root=xdg.templates_root(),
+                dry_run=True,
+            )
+            log.info("(dry-run) Would render %d template(s):", len(written))
+            for path in written:
+                log.info("  %s", path)
+        log.info("(dry-run) Nothing was written")
+        return 0
+
     _save_palette(palette)
     log.debug("Palette saved to %s", xdg.active_palette_file())
 
@@ -162,21 +177,20 @@ def cmd_apply(args: argparse.Namespace) -> int:
         written = apply_templates(
             palette,
             config_root=xdg.templates_root(),
-            dry_run=args.dry_run,
+            dry_run=False,
         )
         log.info("Rendered %d template(s)", len(written))
-        if args.dry_run and written:
-            log.info("(dry-run) Would write:")
-            for p in written:
-                log.info("  %s", p)
 
-    if not args.skip_plugins and not args.dry_run:
+    failed: list[str] = []
+    if not args.skip_plugins:
         results = run_plugins(palette, plugins_dir=xdg.plugins_dir())
         failed = [name for name, ok in results.items() if not ok]
         if failed:
             log.warning("Failed plugins: %s", ", ".join(failed))
 
-    return 0
+    # Exit non-zero so callers (rofi, the quickshell widget) can tell a
+    # partially applied theme from a clean one.
+    return 1 if failed else 0
 
 
 DEFAULT_TOML = """\
